@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/images/readme-cover.webp" alt="FengYu 风御: a folding screen holding back the wind" width="100%">
+</p>
+
 # FengYu 风御
 
 **Network defense for the data processing unit: detect, decide and respond beside the network card.**

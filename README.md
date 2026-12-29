@@ -4,20 +4,17 @@
 
 # FengYu 风御
 
-**Network defense for the data processing unit: detect, decide and respond beside the network card.**
+**Network defence belongs next to the network card. FengYu detects an attack, picks a playbook and responds, before the traffic reaches the host.**
 
-[![2025 NVIDIA DPU Hackathon champion](https://img.shields.io/badge/NVIDIA_DPU_Hackathon-2025_Champion-76B900?style=flat-square&logo=nvidia&logoColor=white)](#team)
-[![Python 3.8+](https://img.shields.io/badge/Python-3.8+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-LSTM-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)](src/ai_engine/models/simple_lstm.py)
-[![License: Noncommercial](https://img.shields.io/badge/License-Noncommercial-orange?style=flat-square)](LICENSE)
+Champion, 2025 NVIDIA DPU Hackathon, Greater China.
 
-FengYu scores live traffic with rules and a neural network together, then picks a defense strategy to match. It won the 2025 NVIDIA DPU Hackathon, Greater China. The demo runs on simulated telemetry, so you can try the full loop without a BlueField card.
+<p align="center">
+  <img src="./docs/images/figure-attack-trace.svg" alt="Two runs of the same simulated DDoS. Without a response traffic climbs to 11,000 packets per second and stays there. With automatic defence it is cut off one second after the attack starts, at 3,000 packets per second. The right side lists the four response playbooks." width="100%">
+</p>
 
-![FengYu dashboard during a simulated DDoS: risk score 100, two critical alerts, packet rate climbing](docs/images/dashboard-ddos-alert.png)
+The attack in the figure ramps for five seconds. With automatic defence on, FengYu catches it in the first. Both curves come from this repository's simulator, rule detector and defence controller, so you can reproduce them on a laptop with no BlueField card.
 
-<sub>Manual mode, seconds after triggering a simulated DDoS. In automatic mode the defense controller responds and the score falls back.</sub>
-
-## Quick Start
+## Run the attack yourself
 
 ```bash
 git clone https://github.com/MavCui/nvidia-dpu-cybersec-defense-system.git
@@ -26,67 +23,65 @@ cd nvidia-dpu-cybersec-defense-system
 pip install -r requirements.txt
 pip install -r requirements_ai.txt   # PyTorch and training tools
 
-python3 run.py
+python3 run.py                       # http://localhost:5002
 ```
 
-Open `http://localhost:5002`, start the simulation, then trigger a DDoS or resource-exhaustion event. Switch to manual mode if you want to watch the alert before the defense clears it.
+1. Start the simulation and let the baseline settle.
+2. Switch to **manual** mode and trigger a DDoS. The score goes to 100 and stays there.
+3. Switch back to **automatic** and trigger it again. The defence clears it.
 
-## How It Works
+![FengYu dashboard during a simulated DDoS: risk score 100, two critical alerts, packet rate climbing](docs/images/dashboard-ddos-alert.png)
+
+## The design
 
 ```mermaid
 flowchart LR
-    T[Telemetry<br/>simulator or DOCA] --> R[Rule detector]
-    T --> L[LSTM detector<br/>9 features, 2 layers]
-    R -->|0.3| F[Risk score<br/>0 to 100]
-    L -->|0.7| F
-    F --> D[Defense controller]
-    D --> A[Rate limits, throttling,<br/>inspection, retries]
-    A -.->|state feedback| T
-    F --> W[Dashboard and API]
+    T["Telemetry<br/>9 signals per second"] --> R["Rule detector<br/>answers now"]
+    T --> L["LSTM detector<br/>reads the last 10 seconds"]
+    R --> D["Defence controller"]
+    D --> A["Playbook<br/>2 or 3 actions"]
+    A -.->|"state feedback"| T
+    R -->|0.3| H["Hybrid score"]
+    L -->|0.7| H
+    H --> V["Forecast, timeline<br/>and heatmap"]
 ```
 
-**Two detectors, one score.** Rules are easy to explain; the LSTM reads patterns over time. The hybrid detector weights them 0.3 and 0.7, and both weights can be changed at runtime ([source](integrate_ai_detector.py)).
+**Fast path and slow path are separate.** Rules can judge a single sample, so they trigger the response. The LSTM needs ten samples of history before it has an opinion, so its hybrid score feeds the analysis views. An attack that peaks in five seconds cannot wait for a ten-second window.
 
-**The attack type picks the response.** Four strategies cover ten actions ([source](defense_controller.py)):
+**The playbook depends on the attack.** The controller matches the attack type first. While the type is still unclear, it falls back to the severity of the score. Every playbook carries an expiry, so a defence does not outlive its reason. See [`defense_controller.py`](defense_controller.py).
 
-| Threat | Response | Duration |
-|---|---|---|
-| DDoS | Rate limit, connection limit, drop suspicious packets | 5 min |
-| Resource exhaustion | CPU throttle, memory limit, error monitoring | 3 min |
-| Packet loss | Retry mechanism, buffer optimization | 2 min |
-| Suspicious behavior | Traffic analysis, encryption monitoring | 4 min |
+**An operator can always step in.** Automatic and manual modes switch at runtime, and any active defence can be turned off from the dashboard.
 
-**An operator stays in control.** The dashboard switches between automatic and manual defense, and any active defense can be disabled.
-
-## Status
+## What is real, and what is simulated
 
 | Part | State |
 |---|---|
-| Simulated telemetry, hybrid detection, defense loop, dashboard | Runs from this repository |
+| Detection, playbooks, feedback loop, dashboard | Runs from this repository |
 | LSTM weights and training script | Included in [`models/`](models/) and [`examples/`](examples/) |
-| DOCA telemetry collector for BlueField | C source in [`src/dpu_apps/`](src/dpu_apps/telemetry/telemetry_collector.c); the demo app does not call it |
-| Detection accuracy and latency benchmark | Not published yet |
+| Telemetry and attacks | Simulated |
+| Defence actions | Change the simulator's state; they do not program a firewall or a DPU |
+| DOCA collector for BlueField | C source in [`src/dpu_apps/`](src/dpu_apps/telemetry/telemetry_collector.c), not called by the demo |
+| Accuracy and latency benchmark | Not published |
 
-In the demo, defense actions change the simulator's state. They do not program a real firewall or DPU.
-
-## Repository Map
+<details>
+<summary><b>Repository map</b></summary>
 
 | Path | Contents |
 |---|---|
-| [`app.py`](app.py) | Flask API and dashboard server |
-| [`integrate_ai_detector.py`](integrate_ai_detector.py) | Rule and LSTM fusion |
-| [`anomaly_detector.py`](anomaly_detector.py) | Rule-based scoring and classification |
-| [`defense_controller.py`](defense_controller.py) | Strategies, actions and mode switching |
-| [`telemetry_simulator.py`](telemetry_simulator.py) | Traffic and attack simulation |
-| [`src/ai_engine/`](src/ai_engine/) | Model, inference, forecasting and training |
-| [`docs/`](docs/) | Competition notes and hardware-free development |
+| [`app.py`](app.py) | Flask API, simulation loop and dashboard server |
+| [`anomaly_detector.py`](anomaly_detector.py) | Rule scoring and attack classification |
+| [`integrate_ai_detector.py`](integrate_ai_detector.py) | Rule and LSTM fusion, forecasts |
+| [`defense_controller.py`](defense_controller.py) | Playbooks, actions and mode switching |
+| [`telemetry_simulator.py`](telemetry_simulator.py) | Traffic and attack generation |
+| [`src/ai_engine/`](src/ai_engine/) | Model, inference and training |
+| [`docs/`](docs/) | Competition notes and [development without hardware](docs/development_without_hardware.md) |
+
+</details>
 
 ## Team
 
-- **Maverick (Zhanlin) Cui** · project lead and chief architect
-- **Zeke** · blockchain and AI
-- **Yan Yang** · AI development
+**Maverick (Zhanlin) Cui**, project lead and chief architect · **Zeke**, blockchain and AI · **Yan Yang**, AI development
 
-## License
+## Licence
 
-Source-available under [PolyForm Noncommercial 1.0.0](LICENSE). Personal, research and educational use is allowed; **commercial use is not**.
+Source-available under [PolyForm Noncommercial 1.0.0](LICENSE). Personal, research and educational use is allowed. **Commercial use is not.**
